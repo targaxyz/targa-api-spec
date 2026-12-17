@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Targa API
-  version: 1.0.0
+  version: 1.1.0
   summary: Send what happens in your spaces; get a verdict for each event.
   description: |
     The Targa API judges events: something an actor did in a space. Every
@@ -34,7 +34,21 @@ info:
     `RateLimit-Remaining` and `RateLimit-Reset`. `Targa-Deprecation` carries
     a date when a call or a field in it is going away.
 
-    **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.
+    **Errors** are `application/problem+json` (RFC 9457) with a stable `code`,
+    every one of them: a method a path does not take, a query or path
+    parameter that cannot be read and a body that is not JSON are
+    `invalid_request` (a wrong method with the detail `method not allowed`).
+
+    **Body limits.** The body of `POST /v1/events` may be 256 KiB at most,
+    a batch as `sendEventBatch` says, any other body 1 MiB. A longer body is
+    refused with `body_too_large` (413) before it is read. Event text has its
+    own limit, `text_too_long`.
+
+    **Retries.** `rate_limited`, `unavailable` and `idempotency_in_progress`
+    are safe to try again after `Retry-After`; the other 4xx codes are not.
+    `POST /v1/webhook/rotate` and `POST /v1/webhook/replay` take no
+    idempotency key: try them again only after `rate_limited`, where nothing
+    was done.
   license:
     name: MIT
     identifier: MIT
@@ -88,8 +102,10 @@ paths:
         **Repeats.** The same `id` in the same space returns the first verdict
         again with `Targa-Replayed: true`. A repeat is free and stores
         nothing. A repeat that arrives while the first call for the event is
-        still waiting (`options.wait_ms`) gets 503 `unavailable` with
-        `Retry-After: 1`.
+        still running gets 503 `unavailable` with `Retry-After: 1`, and only
+        then. An event Targa holds with no verdict of its own (loaded by a
+        backfill, or whose first call was cancelled or failed after the event
+        was remembered) is judged as a first call.
 
         **Time.** `time` may be up to 24 hours in the past and 5 minutes in
         the future; otherwise `time_out_of_range`. Events of one space may
@@ -108,8 +124,9 @@ paths:
 
         `message` and `edit` events need `text` or `links`. `text` may be
         16,384 bytes at most; longer text is refused with `text_too_long`,
-        never cut. `options.settings` is for test keys; a live key gets
-        `forbidden`.
+        never cut. The whole body may be 256 KiB at most; a longer one is
+        `body_too_large`. `options.settings` is for test keys; a live key
+        gets `forbidden`.
       x-targa-scope: events
       parameters:
         - $ref: '#/components/parameters/Targa-Ruleset'
@@ -156,7 +173,12 @@ paths:
 
         The answer is 200 with one result per event, in the order sent. An
         event that is refused has an `error` in its result; the other events
-        are still handled. More than 1000 events is `batch_too_large`.
+        are still handled. More than 1000 events is `batch_too_large`. When
+        no batch can start, the answer is 503 `unavailable` with
+        `Retry-After`; nothing was done, so try again. A batch of 1000 events
+        may take 30 seconds: give the call a timeout to match, and do not send
+        it again while it may still be running (each event already judged
+        answers with its first verdict).
       x-targa-scope: events
       parameters:
         - $ref: '#/components/parameters/Targa-Ruleset'
@@ -181,6 +203,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
         default: { $ref: '#/components/responses/Problem' }
 
   /v1/events/{id}:
@@ -268,6 +291,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         default: { $ref: '#/components/responses/Problem' }
 
@@ -307,6 +331,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         default: { $ref: '#/components/responses/Problem' }
     delete:
@@ -469,6 +494,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         default: { $ref: '#/components/responses/Problem' }
     delete:
@@ -558,6 +584,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         default: { $ref: '#/components/responses/Problem' }
     delete:
@@ -648,6 +675,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         default: { $ref: '#/components/responses/Problem' }
     delete:
@@ -675,7 +703,9 @@ paths:
       summary: Give the webhook a new secret
       description: |
         Returns the new secret. The old secret stays valid 24 hours; during
-        that time each delivery carries two signatures.
+        that time each delivery carries two signatures. Not idempotent: a
+        second call makes another secret and ends the one before at once, so
+        do not try it again unless the answer was `rate_limited`.
       x-targa-scope: manage
       parameters:
         - $ref: '#/components/parameters/Targa-Ruleset'
@@ -707,7 +737,8 @@ paths:
         Queues the later verdicts after the cursor for delivery; without a
         cursor, all that are kept. The cursor is one from
         `GET /v1/verdicts`. The body may be left out. Without a webhook the
-        answer is `not_found`.
+        answer is `not_found`. Each call queues the deliveries again: do not
+        try it again unless the answer was `rate_limited`.
       x-targa-scope: manage
       parameters:
         - $ref: '#/components/parameters/Targa-Ruleset'
@@ -732,6 +763,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '413': { $ref: '#/components/responses/TooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
         default: { $ref: '#/components/responses/Problem' }
 
@@ -799,7 +831,11 @@ components:
         On `PUT`, `DELETE` and `POST /v1/feedback`. Kept 24 hours. The same
         key with the same request returns the saved answer with
         `Targa-Replayed: true`; with a different request,
-        `idempotency_conflict`. Events need none: the event id does this.
+        `idempotency_conflict`. While the first call with the key is still
+        running, another one gets 409 `idempotency_in_progress` with
+        `Retry-After: 1`: try it again then. Keep the key and send it again
+        when you try a call again yourself. Events need none: the event id
+        does this.
       schema:
         type: string
         minLength: 1
@@ -955,15 +991,22 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     Conflict:
-      description: '`idempotency_conflict`: the idempotency key was used with a different request.'
+      description: |
+        `idempotency_conflict` (the idempotency key was used with a different
+        request) or `idempotency_in_progress` (a call with the same key is
+        still running: try again after `Retry-After`).
       headers:
         Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
         Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+        Retry-After: { $ref: '#/components/headers/Retry-After' }
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }
     TooLarge:
-      description: '`text_too_long` or `batch_too_large`.'
+      description: |
+        `text_too_long` (event text over 16,384 bytes), `batch_too_large`
+        (more than 1000 events) or `body_too_large` (a body over its limit:
+        256 KiB for one event, 1 MiB for the other calls).
       headers:
         Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
         Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
@@ -1153,6 +1196,8 @@ components:
         - forbidden
         - not_found
         - idempotency_conflict
+        - idempotency_in_progress
+        - body_too_large
         - rate_limited
         - allowance_exhausted
         - spend_limit_reached
@@ -1175,8 +1220,10 @@ components:
         | `level_required` | 403 |
         | `not_found` | 404 |
         | `idempotency_conflict` | 409 |
+        | `idempotency_in_progress` | 409 |
         | `text_too_long` | 413 |
         | `batch_too_large` | 413 |
+        | `body_too_large` | 413 |
         | `rate_limited` | 429 |
         | `allowance_exhausted` | 429 |
         | `internal` | 500 |
