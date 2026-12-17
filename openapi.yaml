@@ -39,9 +39,10 @@ info:
     parameter that cannot be read and a body that is not JSON are
     `invalid_request` (a wrong method with the detail `method not allowed`).
 
-    **Body limits.** The body of `POST /v1/events` may be 256 KiB at most,
-    a batch as `sendEventBatch` says, any other body 1 MiB. A longer body is
-    refused with `body_too_large` (413) before it is read. Event text has its
+    **Body limits.** The body of `POST /v1/events` may be 256 KiB at most
+    and any other body 1 MiB; a longer body is refused with `body_too_large`
+    (413) before it is read. A batch may be 20,480,000 bytes (see
+    `sendEventBatch`); a longer one is `batch_too_large`. Event text has its
     own limit, `text_too_long`.
 
     **Retries.** `rate_limited`, `unavailable` and `idempotency_in_progress`
@@ -173,7 +174,9 @@ paths:
 
         The answer is 200 with one result per event, in the order sent. An
         event that is refused has an `error` in its result; the other events
-        are still handled. More than 1000 events is `batch_too_large`. When
+        are still handled. More than 1000 events is `batch_too_large`, and so
+        is a body over 20,480,000 bytes (1000 events of 20 KiB: the longest
+        text and room for the other fields). When
         no batch can start, the answer is 503 `unavailable` with
         `Retry-After`; nothing was done, so try again. A batch of 1000 events
         may take 30 seconds: give the call a timeout to match, and do not send
@@ -1005,8 +1008,9 @@ components:
     TooLarge:
       description: |
         `text_too_long` (event text over 16,384 bytes), `batch_too_large`
-        (more than 1000 events) or `body_too_large` (a body over its limit:
-        256 KiB for one event, 1 MiB for the other calls).
+        (more than 1000 events, or a batch body over 20,480,000 bytes) or
+        `body_too_large` (a body over its limit: 256 KiB for one event, 1 MiB
+        for the other calls but a batch).
       headers:
         Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
         Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }

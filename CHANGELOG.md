@@ -18,7 +18,8 @@ Additive. Nothing is removed or renamed.
   (backfilled, or whose first call was cancelled or failed) is judged as a
   first call; 503 is answered only while the first call is running.
 * `POST /v1/events/batch` may answer 503 `unavailable`; it says how long a
-  batch of 1000 events may take.
+  batch of 1000 events may take, and states its body limit (20,480,000
+  bytes; over it, `batch_too_large`).
 * `413` is listed on every call that takes a body; `409` carries
   `Retry-After`.
 * `POST /v1/webhook/rotate` and `POST /v1/webhook/replay` say they are not
