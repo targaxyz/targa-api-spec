@@ -1,0 +1,10 @@
+{
+  "event.json": "Event",
+  "event-minimal.json": "Event",
+  "event-report.json": "Event",
+  "verdict-direct.json": "Verdict",
+  "verdict-conversation.json": "Verdict",
+  "problem.json": "Problem",
+  "webhook-envelope.json": "WebhookEnvelope",
+  "usage.json": "Usage"
+}

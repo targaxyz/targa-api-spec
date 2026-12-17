@@ -1,0 +1,33 @@
+{
+  "id": "vd_2",
+  "scope": "conversation",
+  "space_id": "room-general",
+  "level": "red",
+  "confidence": "high",
+  "recommended": "remove",
+  "reason": {
+    "category": "scam",
+    "basis": "targa",
+    "text": "Promises a guaranteed profit."
+  },
+  "automated": true,
+  "final": true,
+  "mode": "observe",
+  "tier": "context_plus",
+  "ruleset": "2027.02.1",
+  "case": "cs_1",
+  "signals": [
+    { "code": "joined_together", "actors": ["a", "b"] }
+  ],
+  "memory": { "events": 14, "reach_hours": 6 },
+  "events": [
+    { "id": "e1", "part": "part", "recommended": "remove" },
+    { "id": "e2", "part": "bystander", "recommended": "allow" }
+  ],
+  "actors": [
+    { "id": "a", "part": "lead", "recommended": "ban" },
+    { "id": "b", "part": "partner", "recommended": "restrict" },
+    { "id": "c", "part": "bystander", "recommended": "allow" }
+  ],
+  "created": "2027-02-01T10:05:00Z"
+}

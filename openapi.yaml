@@ -1,0 +1,1907 @@
+openapi: 3.1.0
+info:
+  title: Targa API
+  version: 1.0.0
+  summary: Send what happens in your spaces; get a verdict for each event.
+  description: |
+    The Targa API judges events: something an actor did in a space. Every
+    judgement is of an event in a space by an actor; there is no call that
+    judges bare text.
+
+    **Compatibility.** Within `/v1` changes are additive only: new optional
+    request fields, new response fields, new values in the enums of a
+    response, new calls and new headers. Clients must ignore what they do not
+    know. Enums that may grow are written here as `x-extensible-enum`: the
+    values listed are the ones known today, and a client must accept others.
+    Enums written as `enum` belong to requests; the API refuses any other
+    value with `invalid_request`.
+
+    **Keys.** A key is `tg_test_…` or `tg_live_…` followed by 40 characters.
+    It belongs to one project and has a scope, shown on each call as
+    `x-targa-scope`: an `events` key may make the calls marked `events`; a
+    `manage` key may make every call.
+
+    **Test keys** never charge. They work on the project's test side: its own
+    spaces, memory, settings, lists, policies, verdicts and webhook, separate
+    from live data. Test memory is kept 24 hours.
+
+    **Ids** (`Id`) are opaque strings chosen by the caller: 1 to 128 bytes,
+    no control characters, no white space at either end.
+
+    **Headers on every answer.** `Targa-Request-Id` and `Targa-Ruleset` are
+    sent with every answer, errors included. Every call made with a valid key
+    and inside its rate limit also carries `RateLimit-Limit`,
+    `RateLimit-Remaining` and `RateLimit-Reset`. `Targa-Deprecation` carries
+    a date when a call or a field in it is going away.
+
+    **Errors** are `application/problem+json` (RFC 9457) with a stable `code`.
+  license:
+    name: MIT
+    identifier: MIT
+externalDocs:
+  description: Guides and reference
+  url: https://targa.dev/api/docs
+servers:
+  - url: https://api.targa.dev
+security:
+  - bearerKey: []
+tags:
+  - name: Events
+    description: Send events and read verdicts.
+  - name: Spaces
+    description: Set up a space, and erase or export what it remembers.
+  - name: Policies
+    description: Named sets of settings.
+  - name: Lists
+    description: Trusted and blocked actors, allowed and blocked domains.
+  - name: Account
+    description: Usage and the webhook.
+  - name: Service
+    description: The state of the API.
+
+paths:
+  /v1/health:
+    get:
+      operationId: getHealth
+      tags: [Service]
+      summary: Whether the API is up
+      description: Needs no key and is not rate limited.
+      security: []
+      responses:
+        '200':
+          description: The API is up.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+
+  /v1/events:
+    post:
+      operationId: sendEvent
+      tags: [Events]
+      summary: Judge one event
+      description: |
+        Returns the verdict for the event.
+
+        **Repeats.** The same `id` in the same space returns the first verdict
+        again with `Targa-Replayed: true`. A repeat is free and stores
+        nothing. A repeat that arrives while the first call for the event is
+        still waiting (`options.wait_ms`) gets 503 `unavailable` with
+        `Retry-After: 1`.
+
+        **Time.** `time` may be up to 24 hours in the past and 5 minutes in
+        the future; otherwise `time_out_of_range`. Events of one space may
+        arrive out of order.
+
+        **Waiting.** With `options.wait_ms` the call may wait for a deeper
+        reading. When the reading is not ready in time the verdict has
+        `final: false`, and the finished one arrives as a later verdict (on
+        the webhook and in `GET /v1/verdicts`).
+
+        **Limits.** This call never answers `spend_limit_reached`. At the
+        spending limit the event is judged by rules, free, with
+        `degraded: "spend_limit"`; it is not added to memory, and memory is
+        not charged further. When prepaid credit has run out, a space on a
+        Context level steps down to Rules with `degraded: "no_credit"`.
+
+        `message` and `edit` events need `text` or `links`. `text` may be
+        16,384 bytes at most; longer text is refused with `text_too_long`,
+        never cut. `options.settings` is for test keys; a live key gets
+        `forbidden`.
+      x-targa-scope: events
+      parameters:
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '200':
+          description: The verdict.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            Targa-Replayed: { $ref: '#/components/headers/Targa-Replayed' }
+            Targa-Spend-Limit-Used: { $ref: '#/components/headers/Targa-Spend-Limit-Used' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Verdict' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402': { $ref: '#/components/responses/PaymentRequired' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/events/batch:
+    post:
+      operationId: sendEventBatch
+      tags: [Events]
+      summary: Judge or backfill up to 1000 events
+      description: |
+        In `judge` mode each event is judged as `POST /v1/events` would judge
+        it, except that the call does not wait for a deeper reading
+        (`options.wait_ms` is not used). In `backfill` mode events are loaded
+        into memory: no verdicts, no usage charge, and events may be as old
+        as the space's memory window. Backfill needs a space that remembers;
+        otherwise the item's error is `level_required`.
+
+        The answer is 200 with one result per event, in the order sent. An
+        event that is refused has an `error` in its result; the other events
+        are still handled. More than 1000 events is `batch_too_large`.
+      x-targa-scope: events
+      parameters:
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BatchRequest' }
+      responses:
+        '200':
+          description: One result per event.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BatchResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/events/{id}:
+    delete:
+      operationId: deleteEvent
+      tags: [Spaces]
+      summary: Erase one stored event
+      x-targa-scope: manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The event's id.
+          schema: { $ref: '#/components/schemas/Id' }
+        - name: space
+          in: query
+          required: true
+          description: The id of the space the event is in.
+          schema: { $ref: '#/components/schemas/Id' }
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/verdicts:
+    get:
+      operationId: listVerdicts
+      tags: [Events]
+      summary: Read later verdicts
+      description: |
+        Returns verdicts that were not the direct answer of a call, oldest
+        first: the finished verdict of an event answered with `final: false`,
+        and conversation verdicts. `next_cursor` is always present; pass it
+        back to read on. Start without a cursor to read from the oldest kept
+        (7 days).
+      x-targa-scope: events
+      parameters:
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: A page of later verdicts.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VerdictPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/feedback:
+    post:
+      operationId: sendFeedback
+      tags: [Events]
+      summary: Say that a verdict was wrong, undone or confirmed
+      description: |
+        Name a verdict or a case. `wrong` and `undone` take back what was
+        remembered as harmful: for a named case or a conversation verdict,
+        the whole case.
+      x-targa-scope: events
+      parameters:
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Feedback' }
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/spaces/{id}:
+    put:
+      operationId: putSpace
+      tags: [Spaces]
+      summary: Set up a space
+      description: |
+        Replaces the space's set-up and returns the settings in force. A
+        level above the account's, or a setting that needs a higher level, is
+        `level_required`.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/spaceId'
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SpaceConfig' }
+      responses:
+        '200':
+          description: The settings in force.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            Targa-Replayed: { $ref: '#/components/headers/Targa-Replayed' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SettingsView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: deleteSpace
+      tags: [Spaces]
+      summary: Erase a space's memory and settings
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/spaceId'
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/spaces/{id}/settings:
+    get:
+      operationId: getSpaceSettings
+      tags: [Spaces]
+      summary: Read the settings in force for a space
+      description: A space that was never set up answers with the defaults.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/spaceId'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: The settings in force.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SettingsView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/spaces/{id}/export:
+    get:
+      operationId: exportSpace
+      tags: [Spaces]
+      summary: Export the events a space holds
+      description: |
+        `application/x-ndjson`: one stored event per line, oldest first, each
+        line a `StoredEvent`. A space that holds nothing answers with an
+        empty body.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/spaceId'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: The stored events, one JSON object per line.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/x-ndjson:
+              schema: { $ref: '#/components/schemas/StoredEvent' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/actors/{id}:
+    delete:
+      operationId: deleteActor
+      tags: [Spaces]
+      summary: Erase one actor's memory in every space
+      x-targa-scope: manage
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The actor's id.
+          schema: { $ref: '#/components/schemas/Id' }
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/policies:
+    get:
+      operationId: listPolicies
+      tags: [Policies]
+      summary: List the policies
+      description: The starter policies come first, then the project's own.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: The policies.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/policies/{name}:
+    put:
+      operationId: putPolicy
+      tags: [Policies]
+      summary: Create or replace a policy
+      description: The name of a starter policy cannot be used.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/policyName'
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SettingsPatch' }
+      responses:
+        '200':
+          description: The policy as stored.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            Targa-Replayed: { $ref: '#/components/headers/Targa-Replayed' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Policy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: deletePolicy
+      tags: [Policies]
+      summary: Delete a policy
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/policyName'
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/lists/{kind}:
+    get:
+      operationId: listEntries
+      tags: [Lists]
+      summary: Read a list
+      description: |
+        `next_cursor` is `null` on the last page. An unknown `kind` is
+        `not_found`.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/listKind'
+        - $ref: '#/components/parameters/cursor'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: A page of entries.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ListPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/lists/{kind}/{value}:
+    put:
+      operationId: putListEntry
+      tags: [Lists]
+      summary: Add an entry to a list, or change its note
+      description: The body may be left out. Domains are stored in lower case.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/listKind'
+        - $ref: '#/components/parameters/listValue'
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ListNote' }
+      responses:
+        '200':
+          description: The entry as stored.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            Targa-Replayed: { $ref: '#/components/headers/Targa-Replayed' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ListEntry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: deleteListEntry
+      tags: [Lists]
+      summary: Remove an entry from a list
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/listKind'
+        - $ref: '#/components/parameters/listValue'
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/usage:
+    get:
+      operationId: getUsage
+      tags: [Account]
+      summary: Read the usage of a month
+      x-targa-scope: manage
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: The month, `YYYY-MM`, in UTC. The default is the current month.
+          schema:
+            type: string
+            pattern: '^[0-9]{4}-[0-9]{2}$'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: The usage of the month.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Usage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/webhook:
+    put:
+      operationId: putWebhook
+      tags: [Account]
+      summary: Set the webhook address
+      description: |
+        The address must start with `https://`. The secret is returned only
+        when the webhook is created: a call that changes the address of an
+        existing webhook keeps the secret and answers with `secret: null`.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookAddress' }
+      responses:
+        '200':
+          description: The webhook.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            Targa-Replayed: { $ref: '#/components/headers/Targa-Replayed' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Webhook' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: deleteWebhook
+      tags: [Account]
+      summary: Remove the webhook
+      description: Deliveries still waiting are dropped.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/Idempotency-Key'
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '204': { $ref: '#/components/responses/Done' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/webhook/rotate:
+    post:
+      operationId: rotateWebhookSecret
+      tags: [Account]
+      summary: Give the webhook a new secret
+      description: |
+        Returns the new secret. The old secret stays valid 24 hours; during
+        that time each delivery carries two signatures.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      responses:
+        '200':
+          description: The webhook, with its new secret.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Webhook' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+  /v1/webhook/replay:
+    post:
+      operationId: replayWebhook
+      tags: [Account]
+      summary: Send later verdicts to the webhook again
+      description: |
+        Queues the later verdicts after the cursor for delivery; without a
+        cursor, all that are kept. The cursor is one from
+        `GET /v1/verdicts`. The body may be left out. Without a webhook the
+        answer is `not_found`.
+      x-targa-scope: manage
+      parameters:
+        - $ref: '#/components/parameters/Targa-Ruleset'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplayRequest' }
+      responses:
+        '202':
+          description: The deliveries were queued.
+          headers:
+            Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+            Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReplayQueued' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        default: { $ref: '#/components/responses/Problem' }
+
+webhooks:
+  verdict.created:
+    post:
+      operationId: receiveVerdict
+      tags: [Events]
+      summary: A later verdict, sent to your address
+      description: |
+        Later verdicts (the same ones `GET /v1/verdicts` returns) are sent by
+        `POST` to the project's webhook address, signed in the Standard
+        Webhooks format.
+
+        The secret is `whsec_<base64 of 32 bytes>`; the HMAC key is the
+        decoded bytes. The signature is
+        `v1,<base64 of HMAC-SHA256(secret, "<webhook-id>.<webhook-timestamp>.<body>")>`.
+        Reject a timestamp more than 5 minutes off.
+
+        Delivery is at least once and in no promised order. Any 2xx within
+        10 seconds is success. Retries follow after 5 s, 30 s, 2 min, 10 min,
+        1 h, 6 h and 24 h; then the delivery is dropped (the verdict stays
+        readable through `GET /v1/verdicts`).
+      security: []
+      parameters:
+        - name: webhook-id
+          in: header
+          required: true
+          description: The envelope's `id`, the same on every retry.
+          schema: { type: string }
+        - name: webhook-timestamp
+          in: header
+          required: true
+          description: When this try was sent, in seconds since 1970.
+          schema: { type: integer }
+        - name: webhook-signature
+          in: header
+          required: true
+          description: |
+            `v1,<base64>`. During a secret rotation two signatures, separated
+            by a space: accept the delivery when either one matches.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEnvelope' }
+      responses:
+        '2XX':
+          description: Received. Any 2xx status counts; the body is not read.
+
+components:
+  securitySchemes:
+    bearerKey:
+      type: http
+      scheme: bearer
+      description: '`Authorization: Bearer <key>`, with a `tg_test_…` or `tg_live_…` key.'
+
+  parameters:
+    Idempotency-Key:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        On `PUT`, `DELETE` and `POST /v1/feedback`. Kept 24 hours. The same
+        key with the same request returns the saved answer with
+        `Targa-Replayed: true`; with a different request,
+        `idempotency_conflict`. Events need none: the event id does this.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    Targa-Ruleset:
+      name: Targa-Ruleset
+      in: header
+      required: false
+      description: |
+        Pins the ruleset that must answer. A ruleset that cannot be pinned is
+        refused with `invalid_request`.
+      schema: { type: string }
+    cursor:
+      name: cursor
+      in: query
+      required: false
+      description: A `next_cursor` from an earlier page. Opaque.
+      schema: { type: string }
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: The most items in the page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
+    spaceId:
+      name: id
+      in: path
+      required: true
+      description: The space's id.
+      schema: { $ref: '#/components/schemas/Id' }
+    policyName:
+      name: name
+      in: path
+      required: true
+      description: The policy's name. Lower-case letters, digits and `-`.
+      schema:
+        type: string
+        pattern: '^[a-z0-9-]{1,64}$'
+    listKind:
+      name: kind
+      in: path
+      required: true
+      description: Which list.
+      schema: { $ref: '#/components/schemas/ListKind' }
+    listValue:
+      name: value
+      in: path
+      required: true
+      description: An actor id or a domain.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+
+  headers:
+    Targa-Request-Id:
+      description: The id of the request. On every answer. Quote it to support.
+      schema: { type: string }
+    Targa-Ruleset:
+      description: The ruleset that answered. On every answer.
+      schema: { type: string }
+    Targa-Replayed:
+      description: '`true` on a repeated event or a replayed idempotent call. Otherwise absent.'
+      schema: { type: string }
+    Targa-Spend-Limit-Used:
+      description: |
+        The share of the spending limit used, as a percentage (80 to 100).
+        Sent from 80% of the limit, on a live key with a spending limit.
+      schema:
+        type: integer
+        minimum: 80
+        maximum: 100
+    Targa-Deprecation:
+      description: A date, when the call or a field in it is going away.
+      schema: { type: string }
+    RateLimit-Limit:
+      description: Calls per second allowed.
+      schema: { type: integer }
+    RateLimit-Remaining:
+      description: Calls left in the bucket.
+      schema: { type: integer }
+    RateLimit-Reset:
+      description: Seconds until the bucket is full.
+      schema: { type: integer }
+    Retry-After:
+      description: Seconds to wait before trying again.
+      schema: { type: integer }
+
+  responses:
+    Done:
+      description: Done. No body.
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+        Targa-Replayed: { $ref: '#/components/headers/Targa-Replayed' }
+        RateLimit-Limit: { $ref: '#/components/headers/RateLimit-Limit' }
+        RateLimit-Remaining: { $ref: '#/components/headers/RateLimit-Remaining' }
+        RateLimit-Reset: { $ref: '#/components/headers/RateLimit-Reset' }
+    Problem:
+      description: Any other error, such as `internal` (500).
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    BadRequest:
+      description: '`invalid_request` or `time_out_of_range`.'
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: '`unauthorized`: no key, or a key that does not exist or was revoked.'
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PaymentRequired:
+      description: |
+        `payment_required` (no credit left) or `spend_limit_reached` (the
+        customer's own limit is reached, on a call with no free fallback).
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: |
+        `forbidden` (the key may not make this call) or `level_required` (the
+        setting is not available at the account's level).
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: '`not_found`: the thing named does not exist for this project.'
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: '`idempotency_conflict`: the idempotency key was used with a different request.'
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooLarge:
+      description: '`text_too_long` or `batch_too_large`.'
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: |
+        `rate_limited` (over the per-second rate, or too many calls in
+        progress: wait `Retry-After`) or `allowance_exhausted` (the free
+        allowance for the day or the month is used up).
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+        Retry-After: { $ref: '#/components/headers/Retry-After' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: '`unavailable`: safe to retry after `Retry-After`.'
+      headers:
+        Targa-Request-Id: { $ref: '#/components/headers/Targa-Request-Id' }
+        Targa-Ruleset: { $ref: '#/components/headers/Targa-Ruleset' }
+        Retry-After: { $ref: '#/components/headers/Retry-After' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Id:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: |
+        An opaque id chosen by the caller: 1 to 128 bytes, no control
+        characters, no white space at either end. Ids are compared, never
+        read for meaning.
+
+    # ----- Enums of requests: closed. Any other value is refused. -----
+
+    EventKind:
+      type: string
+      enum: [message, edit, join, leave, profile, report]
+      description: |
+        What happened. `edit`: an actor changed an earlier message
+        (`target.event_id` names it). `profile`: an actor changed its name,
+        username or bio. `report`: an actor reported another event or actor
+        (`target` names it).
+    SpaceKind:
+      type: string
+      enum: [room, channel, direct]
+      description: The kind of place. It only tunes defaults. The default is `room`.
+    ActorRole:
+      type: string
+      enum: [member, staff]
+      description: Staff are never judged. The default is `member`.
+    BatchMode:
+      type: string
+      enum: [judge, backfill]
+    FeedbackKind:
+      type: string
+      enum: [wrong, undone, confirmed]
+      description: |
+        `wrong`: the verdict was wrong. `undone`: a moderator reversed the
+        action. `confirmed`: a moderator agreed.
+    Action:
+      type: string
+      enum: [allow, flag, remove, restrict, eject, ban]
+      description: |
+        `allow`: do nothing. `flag`: keep it and show it to a moderator.
+        `remove`: take the event down. `restrict`: take it down and stop the
+        actor from posting for a while. `eject`: take it down and put the
+        actor out; it may come back. `ban`: take it down and put the actor
+        out for good.
+    Mode:
+      type: string
+      enum: [live, observe]
+      description: '`observe` means not for action.'
+    Tier:
+      type: string
+      enum: [rules, context, context_plus]
+      description: The level a space is on.
+    Strictness:
+      type: string
+      enum: [relaxed, standard, strict]
+    PmOffers:
+      type: string
+      enum: [anyone, established, nobody]
+      description: Who may invite others to private chat.
+    MemoryMode:
+      type: string
+      enum: [none, facts, full]
+      description: |
+        `none`: nothing after the answer. `facts`: facts about actors and
+        cases; text leaves after 24 hours. `full`: events with their text,
+        for the whole window.
+    MemoryWindow:
+      type: string
+      enum: ['24h', '7d', '30d', '90d']
+      description: How far back a space remembers.
+    ListKind:
+      type: string
+      enum: [trusted_actors, blocked_actors, allowed_domains, blocked_domains]
+
+    # ----- Enums of answers: open. New values may be added within v1. -----
+
+    Level:
+      type: string
+      x-extensible-enum: [green, amber, red]
+      description: 'The judgement. Open: accept values not listed.'
+    Confidence:
+      type: string
+      x-extensible-enum: [low, medium, high]
+      description: 'How sure, as a band. Open: accept values not listed.'
+    RecommendedAction:
+      type: string
+      x-extensible-enum: [allow, flag, remove, restrict, eject, ban]
+      description: 'The values of `Action`, in an answer. Open: accept values not listed.'
+    VerdictMode:
+      type: string
+      x-extensible-enum: [live, observe]
+      description: 'The values of `Mode`, in an answer. Open: accept values not listed.'
+    VerdictTier:
+      type: string
+      x-extensible-enum: [rules, context, context_plus]
+      description: 'The values of `Tier`, in an answer. Open: accept values not listed.'
+    Category:
+      type: string
+      x-extensible-enum:
+        - none
+        - spam
+        - scam
+        - impersonation
+        - phishing
+        - off_platform
+        - payment
+        - link
+        - disguise
+        - adult
+        - flood
+        - coordinated
+        - your_rule
+        - reported
+      description: |
+        The public category of a reason. Categories are never renamed or
+        reused. Open: accept values not listed.
+    Basis:
+      type: string
+      x-extensible-enum: [targa, your_rule, reports]
+      description: |
+        Where a reason comes from: Targa's own judgement, a rule or list the
+        caller set, or reports from the caller's members. Open: accept values
+        not listed.
+    Scope:
+      type: string
+      x-extensible-enum: [event, conversation]
+      description: 'What a verdict is about. Open: accept values not listed.'
+    EventPart:
+      type: string
+      x-extensible-enum: [part, bystander]
+      description: Open. Accept values not listed.
+    ActorPart:
+      type: string
+      x-extensible-enum: [lead, partner, bystander]
+      description: Open. Accept values not listed.
+    Degraded:
+      type: string
+      x-extensible-enum: [spend_limit, no_credit, reader_unavailable]
+      description: |
+        Why a verdict comes from a lower level than the space is on.
+        `spend_limit`: the spending limit is reached; the Rules level
+        answers, free. `no_credit`: prepaid credit ran out; the Context level
+        steps down to Rules. `reader_unavailable`: the deeper reading could
+        not be made. Open: accept values not listed.
+    Layer:
+      type: string
+      x-extensible-enum: [ruleset, policy, space, request]
+      description: The layer a setting's value came from. Open.
+    ErrorCode:
+      type: string
+      x-extensible-enum:
+        - invalid_request
+        - text_too_long
+        - time_out_of_range
+        - batch_too_large
+        - unauthorized
+        - forbidden
+        - not_found
+        - idempotency_conflict
+        - rate_limited
+        - allowance_exhausted
+        - spend_limit_reached
+        - payment_required
+        - level_required
+        - internal
+        - unavailable
+      description: |
+        The stable code of an error. Codes are never renamed or reused. New
+        codes may be added: treat an unknown code by its HTTP status.
+
+        | Code | Status |
+        |---|---|
+        | `invalid_request` | 400 |
+        | `time_out_of_range` | 400 |
+        | `unauthorized` | 401 |
+        | `payment_required` | 402 |
+        | `spend_limit_reached` | 402 |
+        | `forbidden` | 403 |
+        | `level_required` | 403 |
+        | `not_found` | 404 |
+        | `idempotency_conflict` | 409 |
+        | `text_too_long` | 413 |
+        | `batch_too_large` | 413 |
+        | `rate_limited` | 429 |
+        | `allowance_exhausted` | 429 |
+        | `internal` | 500 |
+        | `unavailable` | 503 |
+
+    # ----- Events -----
+
+    SpaceRef:
+      type: object
+      required: [id]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        kind: { $ref: '#/components/schemas/SpaceKind' }
+    ActorRef:
+      type: object
+      required: [id]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        name:
+          type: string
+          description: The name shown to others.
+        username:
+          type: string
+          description: The handle, without `@`.
+        bio:
+          type: string
+          description: The profile text.
+        joined_at:
+          type: string
+          format: date-time
+          description: When the actor joined this space, if the caller knows.
+        role: { $ref: '#/components/schemas/ActorRole' }
+    Target:
+      type: object
+      description: What a report or an edit points at.
+      properties:
+        event_id: { $ref: '#/components/schemas/Id' }
+        actor_id: { $ref: '#/components/schemas/Id' }
+    ContextEvent:
+      type: object
+      description: One earlier event, sent inside a call.
+      required: [id, actor_id, time]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        actor_id: { $ref: '#/components/schemas/Id' }
+        time:
+          type: string
+          format: date-time
+        text:
+          type: string
+        reply_to: { $ref: '#/components/schemas/Id' }
+    ContextActor:
+      type: object
+      description: Facts about one actor, sent inside a call.
+      required: [id]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        joined_at:
+          type: string
+          format: date-time
+        role: { $ref: '#/components/schemas/ActorRole' }
+        events:
+          type: integer
+          minimum: 0
+          description: How many events it has sent in this space before.
+    InlineContext:
+      type: object
+      description: |
+        The conversation around an event, supplied by the caller. Used in
+        place of stored memory when the space keeps none.
+      properties:
+        events:
+          type: array
+          description: Earlier events, oldest first. At most 50 are read.
+          items: { $ref: '#/components/schemas/ContextEvent' }
+        actors:
+          type: array
+          items: { $ref: '#/components/schemas/ContextActor' }
+    EventOptions:
+      type: object
+      properties:
+        wait_ms:
+          type: integer
+          minimum: 0
+          maximum: 5000
+          default: 0
+          description: How long, in milliseconds, the call may wait for a deeper reading.
+        settings:
+          $ref: '#/components/schemas/SettingsPatch'
+          description: One-off setting overrides, for testing. Test keys only.
+    Event:
+      type: object
+      description: One thing that happened. Unknown fields are ignored.
+      required: [id, kind, time, space, actor]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+          description: |
+            The caller's id for the event. Sending the same id again in the
+            same space returns the first verdict.
+        kind: { $ref: '#/components/schemas/EventKind' }
+        time:
+          type: string
+          format: date-time
+          description: When it happened, by the caller's clock (RFC 3339).
+        space: { $ref: '#/components/schemas/SpaceRef' }
+        actor: { $ref: '#/components/schemas/ActorRef' }
+        text:
+          type: string
+          description: The text of a message or an edit. 16,384 bytes at most.
+        links:
+          type: array
+          description: Links attached outside the text (buttons, cards, embeds).
+          items: { type: string }
+        reply_to:
+          $ref: '#/components/schemas/Id'
+          description: The event this one answers.
+        thread:
+          $ref: '#/components/schemas/Id'
+          description: The caller's thread or topic id.
+        via:
+          $ref: '#/components/schemas/Id'
+          description: 'For a join: the invite or referral the actor came through.'
+        target: { $ref: '#/components/schemas/Target' }
+        store:
+          type: boolean
+          description: '`false` judges the event and remembers nothing about it.'
+        context: { $ref: '#/components/schemas/InlineContext' }
+        options: { $ref: '#/components/schemas/EventOptions' }
+    BatchRequest:
+      type: object
+      required: [events]
+      properties:
+        mode:
+          $ref: '#/components/schemas/BatchMode'
+          description: The default is `judge`.
+        events:
+          type: array
+          maxItems: 1000
+          description: The events, oldest first.
+          items: { $ref: '#/components/schemas/Event' }
+    BatchItemResult:
+      type: object
+      required: [event_id]
+      properties:
+        event_id: { $ref: '#/components/schemas/Id' }
+        verdict:
+          $ref: '#/components/schemas/Verdict'
+          description: Its verdict, in judge mode.
+        stored:
+          type: boolean
+          description: |
+            In backfill mode: `true` when the event was stored, `false` when
+            it was there already.
+        error:
+          $ref: '#/components/schemas/Problem'
+          description: Why the event was refused, if it was.
+    BatchResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          description: One result per event, in the order sent.
+          items: { $ref: '#/components/schemas/BatchItemResult' }
+
+    # ----- Verdicts -----
+
+    Reason:
+      type: object
+      required: [category, basis, text]
+      properties:
+        category: { $ref: '#/components/schemas/Category' }
+        basis: { $ref: '#/components/schemas/Basis' }
+        text:
+          type: string
+          description: One plain English sentence. Translate by category.
+    Signal:
+      type: object
+      description: A plain fact that was noticed. Evidence, never a reason alone.
+      required: [code]
+      properties:
+        code:
+          type: string
+          description: A stable code, such as `joined_together`. New codes may be added.
+        actors:
+          type: array
+          description: The actors it concerns.
+          items: { $ref: '#/components/schemas/Id' }
+    CaseEvent:
+      type: object
+      required: [id, part, recommended]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        part: { $ref: '#/components/schemas/EventPart' }
+        recommended:
+          $ref: '#/components/schemas/RecommendedAction'
+          description: What to do with it. `allow` for a bystander.
+    CaseActor:
+      type: object
+      required: [id, part, recommended]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        part: { $ref: '#/components/schemas/ActorPart' }
+        recommended:
+          $ref: '#/components/schemas/RecommendedAction'
+          description: What to do about it. `allow` for a bystander.
+    MemoryUse:
+      type: object
+      description: How much remembered material a verdict drew on.
+      required: [events, reach_hours]
+      properties:
+        events:
+          type: integer
+          minimum: 0
+          description: Earlier events read for this verdict.
+        reach_hours:
+          type: integer
+          minimum: 0
+          description: The oldest of them, in hours before the event.
+    Verdict:
+      type: object
+      description: |
+        What was decided. `level` is the judgement; `recommended` is what the
+        space's policy maps it to: act on either. With `mode: "observe"` the
+        verdict is not for action.
+
+        A conversation verdict (`scope: "conversation"`) has no `event_id` or
+        `actor_id`; it lists `events` and `actors`, each with its part and
+        its own recommendation. Conversation verdicts arrive only as later
+        verdicts.
+      required:
+        - id
+        - scope
+        - space_id
+        - level
+        - confidence
+        - recommended
+        - reason
+        - automated
+        - final
+        - mode
+        - tier
+        - ruleset
+        - memory
+        - created
+      properties:
+        id:
+          type: string
+          description: Targa's id for the verdict.
+        scope: { $ref: '#/components/schemas/Scope' }
+        space_id: { $ref: '#/components/schemas/Id' }
+        event_id:
+          $ref: '#/components/schemas/Id'
+          description: The event judged (event scope).
+        actor_id:
+          $ref: '#/components/schemas/Id'
+          description: The actor judged (event scope).
+        level: { $ref: '#/components/schemas/Level' }
+        confidence: { $ref: '#/components/schemas/Confidence' }
+        recommended: { $ref: '#/components/schemas/RecommendedAction' }
+        reason: { $ref: '#/components/schemas/Reason' }
+        automated:
+          type: boolean
+          description: |
+            Always `true`. With `reason.category` and `reason.basis` it gives
+            a platform what a statement of reasons to its own user needs.
+        final:
+          type: boolean
+          description: |
+            `false` while a deeper reading is still running; its result
+            arrives as a later verdict for the same event.
+        mode: { $ref: '#/components/schemas/VerdictMode' }
+        tier:
+          $ref: '#/components/schemas/VerdictTier'
+          description: The level that judged.
+        ruleset:
+          type: string
+          description: The ruleset that judged.
+        case:
+          type: string
+          description: The case this verdict belongs to.
+        signals:
+          type: array
+          description: Facts noticed. Evidence only. Left out when empty.
+          items: { $ref: '#/components/schemas/Signal' }
+        memory: { $ref: '#/components/schemas/MemoryUse' }
+        degraded:
+          $ref: '#/components/schemas/Degraded'
+          description: Set when the verdict comes from a lower level than the space is on.
+        events:
+          type: array
+          description: The events of a conversation verdict. Left out when empty.
+          items: { $ref: '#/components/schemas/CaseEvent' }
+        actors:
+          type: array
+          description: The actors of a conversation verdict. Left out when empty.
+          items: { $ref: '#/components/schemas/CaseActor' }
+        created:
+          type: string
+          format: date-time
+          description: When the verdict was made.
+    VerdictPage:
+      type: object
+      required: [verdicts, next_cursor, has_more]
+      properties:
+        verdicts:
+          type: array
+          description: The verdicts, oldest first.
+          items: { $ref: '#/components/schemas/Verdict' }
+        next_cursor:
+          type: string
+          description: |
+            Pass as `cursor` to read on. Present even when the page is empty,
+            so a caller can poll from where it stopped.
+        has_more:
+          type: boolean
+          description: '`true` when more are waiting.'
+    Feedback:
+      type: object
+      description: Name a verdict or a case.
+      required: [kind]
+      anyOf:
+        - required: [verdict_id]
+        - required: [case]
+      properties:
+        verdict_id:
+          type: string
+          description: The verdict meant.
+        case:
+          type: string
+          description: |
+            The case meant. An undo of a case drops the case, and nothing in
+            it is remembered as harmful.
+        kind: { $ref: '#/components/schemas/FeedbackKind' }
+        note:
+          type: string
+          description: A note for Targa's operators.
+    WebhookEnvelope:
+      type: object
+      required: [id, type, created, data]
+      properties:
+        id:
+          type: string
+          description: The delivery's id. The same on every retry.
+        type:
+          type: string
+          x-extensible-enum: [verdict.created]
+          description: The kind of delivery. Open; ignore kinds you do not know.
+        created:
+          type: string
+          format: date-time
+          description: When the delivery was first made.
+        data: { $ref: '#/components/schemas/Verdict' }
+
+    # ----- Settings -----
+
+    FloodLimit:
+      type: object
+      description: Messages allowed in a time window, and what to recommend beyond it.
+      required: [count, seconds, action]
+      properties:
+        count:
+          type: integer
+          minimum: 2
+          maximum: 1000
+          description: Messages allowed.
+        seconds:
+          type: integer
+          minimum: 1
+          maximum: 3600
+          description: In this many seconds.
+        action:
+          $ref: '#/components/schemas/Action'
+          description: The recommendation for the message that goes over. Not `allow`.
+    ContentRule:
+      type: object
+      description: |
+        One of the caller's own content rules: a word or phrase, and what to
+        recommend when a message holds it.
+      required: [phrase, action]
+      properties:
+        phrase:
+          type: string
+          minLength: 2
+          maxLength: 200
+        action:
+          $ref: '#/components/schemas/Action'
+          description: Not `allow`.
+    SettingsPatch:
+      type: object
+      description: |
+        A set of setting values. Every field is optional: a missing field
+        means "take the value from the layer below" (the ruleset's default,
+        then the policy, then the space, then the request). The memory and
+        conversation settings need a Context level; otherwise
+        `level_required`.
+      properties:
+        mode: { $ref: '#/components/schemas/Mode' }
+        strictness: { $ref: '#/components/schemas/Strictness' }
+        automatic_action:
+          type: boolean
+          description: Whether a red verdict may recommend more than `flag`.
+        first_message_links:
+          type: boolean
+          description: Remove a link that is a new actor's first message within a day.
+        newcomer_days:
+          type: integer
+          minimum: 0
+          maximum: 30
+          description: Days during which a new actor's links are removed.
+        flood: { $ref: '#/components/schemas/FloodLimit' }
+        pm_offers: { $ref: '#/components/schemas/PmOffers' }
+        content_rules:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/ContentRule' }
+        report_threshold:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: Weighted member reports that turn an event amber.
+        memory_mode: { $ref: '#/components/schemas/MemoryMode' }
+        memory_window: { $ref: '#/components/schemas/MemoryWindow' }
+        conversation_enabled:
+          type: boolean
+          description: Whether conversation verdicts are made.
+        conversation_observe:
+          type: boolean
+          description: Whether conversation verdicts are observe-only.
+        conversation_partner_action:
+          type: string
+          enum: [flag, remove, restrict]
+          description: The recommendation for a partner.
+        conversation_case_hours:
+          type: integer
+          minimum: 1
+          maximum: 24
+          description: How long a case stays open, in hours.
+    Policy:
+      type: object
+      description: A named, stored set of settings.
+      required: [name, settings]
+      properties:
+        name:
+          type: string
+          description: Lower-case letters, digits and `-`; 1 to 64 characters.
+        settings: { $ref: '#/components/schemas/SettingsPatch' }
+    PolicyList:
+      type: object
+      required: [policies]
+      properties:
+        policies:
+          type: array
+          description: The starter policies first, then the project's own.
+          items: { $ref: '#/components/schemas/Policy' }
+    StaffMember:
+      type: object
+      description: A real staff member, protected from impersonation.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+          description: The actor id, if the staff member is an actor in the space.
+        name:
+          type: string
+        username:
+          type: string
+          description: The handle, without `@`.
+    SpaceConfig:
+      type: object
+      properties:
+        tier:
+          $ref: '#/components/schemas/Tier'
+          description: The level the space is on. Not above the account's level.
+        policy:
+          type: string
+          description: |
+            The policy the space follows: a starter policy (`community`,
+            `marketplace`, `support-chat`) or one of the project's own.
+        settings:
+          $ref: '#/components/schemas/SettingsPatch'
+          description: Overrides for this space.
+        staff:
+          type: array
+          maxItems: 500
+          description: The real staff. Staff are always green.
+          items: { $ref: '#/components/schemas/StaffMember' }
+        official_domains:
+          type: array
+          maxItems: 500
+          description: "The space's own sites: exempt, and protected from look-alikes."
+          items: { type: string }
+    ResolvedSetting:
+      type: object
+      required: [value, layer]
+      properties:
+        value:
+          description: The value in force. Its type is that of the setting.
+        layer: { $ref: '#/components/schemas/Layer' }
+    SettingsView:
+      type: object
+      required: [space_id, tier, policy, ruleset, settings, idle_checks]
+      properties:
+        space_id: { $ref: '#/components/schemas/Id' }
+        tier: { $ref: '#/components/schemas/VerdictTier' }
+        policy:
+          type: string
+          description: The policy the space follows.
+        ruleset:
+          type: string
+          description: The ruleset in force.
+        settings:
+          type: object
+          description: Every setting in force, by key. New keys may be added.
+          additionalProperties: { $ref: '#/components/schemas/ResolvedSetting' }
+        idle_checks:
+          type: array
+          description: Checks that cannot run because the caller sends no data for them.
+          items: { type: string }
+
+    # ----- Lists -----
+
+    ListEntry:
+      type: object
+      required: [value]
+      properties:
+        value:
+          type: string
+          description: An actor id or a domain.
+        note:
+          type: string
+          description: A note for the caller's own use.
+    ListNote:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 1000
+    ListPage:
+      type: object
+      required: [entries, next_cursor]
+      properties:
+        entries:
+          type: array
+          items: { $ref: '#/components/schemas/ListEntry' }
+        next_cursor:
+          type: [string, 'null']
+          description: Pass as `cursor` to read on. `null` on the last page.
+
+    # ----- Account -----
+
+    UsageDay:
+      type: object
+      required: [day, events, readings, held]
+      properties:
+        day:
+          type: string
+          description: The day, `YYYY-MM-DD`, in UTC.
+        events:
+          type: integer
+          minimum: 0
+          description: Events judged and charged.
+        readings:
+          type: integer
+          minimum: 0
+          description: Deeper readings made.
+        held:
+          type: integer
+          minimum: 0
+          description: Events held in memory at the day's count.
+    Usage:
+      type: object
+      required:
+        - period
+        - events
+        - free_events
+        - free_allowance
+        - readings
+        - held_now
+        - held_average
+        - spent_micros
+        - limit_micros
+        - credit_micros
+        - days
+      properties:
+        period:
+          type: string
+          description: The month, `YYYY-MM`, in UTC.
+        events:
+          type: integer
+          minimum: 0
+          description: Events judged and charged this month.
+        free_events:
+          type: integer
+          minimum: 0
+          description: Events inside the free allowance this month.
+        free_allowance:
+          type: integer
+          minimum: 0
+          description: The free allowance per month.
+        readings:
+          type: integer
+          minimum: 0
+          description: Deeper readings made this month.
+        held_now:
+          type: integer
+          minimum: 0
+          description: Events held in memory now.
+        held_average:
+          type: integer
+          minimum: 0
+          description: 'The daily average of events held this month: the memory meter.'
+        spent_micros:
+          type: integer
+          minimum: 0
+          description: Spent this month, in millionths of a US dollar.
+        limit_micros:
+          type: [integer, 'null']
+          minimum: 0
+          description: The spending limit, in millionths of a US dollar. `null` is no limit.
+        credit_micros:
+          type: integer
+          minimum: 0
+          description: Credit left, in millionths of a US dollar.
+        days:
+          type: array
+          description: The days of the month so far.
+          items: { $ref: '#/components/schemas/UsageDay' }
+    WebhookAddress:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Where later verdicts are sent. `https://` only.
+    Webhook:
+      type: object
+      required: [url, secret]
+      properties:
+        url:
+          type: string
+          format: uri
+        secret:
+          type: [string, 'null']
+          description: |
+            `whsec_<base64 of 32 bytes>`. Returned only when the webhook is
+            created and when it is rotated; otherwise `null`.
+    ReplayRequest:
+      type: object
+      properties:
+        cursor:
+          type: string
+          description: A cursor from `GET /v1/verdicts`. Without it, everything kept is sent again.
+    ReplayQueued:
+      type: object
+      required: [queued]
+      properties:
+        queued:
+          type: integer
+          minimum: 0
+          description: How many deliveries were queued.
+    StoredEvent:
+      type: object
+      description: One line of an export. More fields may be present.
+      required: [id, actor, time, kind]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        actor:
+          $ref: '#/components/schemas/Id'
+          description: The actor's id.
+        time:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          description: The kind of the event, as sent.
+        text:
+          type: [string, 'null']
+          description: The text. `null` for events without text, or once it has left memory.
+        reply_to:
+          type: [string, 'null']
+        thread:
+          type: [string, 'null']
+        level: { $ref: '#/components/schemas/Level' }
+        category: { $ref: '#/components/schemas/Category' }
+        case:
+          type: [string, 'null']
+          description: The case the event belongs to.
+
+    # ----- Service and errors -----
+
+    Health:
+      type: object
+      required: [status, ruleset]
+      properties:
+        status:
+          type: string
+          description: '`ok`.'
+        ruleset:
+          type: string
+          description: The ruleset in force.
+    Problem:
+      type: object
+      description: An error, in the RFC 9457 shape.
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: A stable address for the kind of error.
+        title:
+          type: string
+          description: The fixed title of the code.
+        status:
+          type: integer
+          description: The HTTP status.
+        code: { $ref: '#/components/schemas/ErrorCode' }
+        detail:
+          type: string
+          description: What went wrong this time, for a person.
+        request_id:
+          type: string
+          description: The id of the request, to quote to support.
+        pointer:
+          type: string
+          description: The field at fault, as a JSON pointer.

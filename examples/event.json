@@ -1,0 +1,20 @@
+{
+  "id": "msg-88213",
+  "kind": "message",
+  "time": "2027-02-01T10:00:00Z",
+  "space": { "id": "room-general", "kind": "room" },
+  "actor": {
+    "id": "user-4471",
+    "name": "Dana",
+    "username": "dana_k",
+    "bio": "Here for the weekly threads.",
+    "joined_at": "2027-01-28T08:15:00Z",
+    "role": "member"
+  },
+  "text": "Guaranteed profit, message me for the link.",
+  "links": ["https://example.com/offer"],
+  "reply_to": "msg-88190",
+  "thread": "topic-12",
+  "store": true,
+  "options": { "wait_ms": 500 }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "e2",
+  "kind": "report",
+  "time": "2027-02-01T10:00:00+01:00",
+  "space": { "id": "s1", "kind": "channel" },
+  "actor": {
+    "id": "a1",
+    "name": "N",
+    "username": "u",
+    "bio": "b",
+    "joined_at": "2027-01-01T00:00:00Z",
+    "role": "staff"
+  },
+  "text": "t",
+  "links": ["https://example.com"],
+  "reply_to": "e1",
+  "thread": "th",
+  "via": "inv",
+  "target": { "event_id": "e0", "actor_id": "a0" },
+  "store": false,
+  "context": {
+    "events": [
+      { "id": "c1", "actor_id": "a2", "time": "2027-02-01T09:00:00Z", "text": "x", "reply_to": "c0" }
+    ],
+    "actors": [
+      { "id": "a2", "joined_at": "2027-01-01T00:00:00Z", "role": "member", "events": 3 }
+    ]
+  },
+  "options": { "wait_ms": 500, "settings": { "strictness": "strict" } }
+}

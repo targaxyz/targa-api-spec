@@ -1,0 +1,16 @@
+{
+  "period": "2027-02",
+  "events": 4210,
+  "free_events": 4210,
+  "free_allowance": 10000,
+  "readings": 0,
+  "held_now": 1830,
+  "held_average": 1675,
+  "spent_micros": 0,
+  "limit_micros": null,
+  "credit_micros": 0,
+  "days": [
+    { "day": "2027-02-01", "events": 2050, "readings": 0, "held": 1520 },
+    { "day": "2027-02-02", "events": 2160, "readings": 0, "held": 1830 }
+  ]
+}

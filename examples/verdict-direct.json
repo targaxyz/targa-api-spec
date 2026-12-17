@@ -1,0 +1,22 @@
+{
+  "id": "vd_1",
+  "scope": "event",
+  "space_id": "room-general",
+  "event_id": "msg-88213",
+  "actor_id": "user-4471",
+  "level": "red",
+  "confidence": "high",
+  "recommended": "remove",
+  "reason": {
+    "category": "scam",
+    "basis": "targa",
+    "text": "Promises a guaranteed profit."
+  },
+  "automated": true,
+  "final": true,
+  "mode": "live",
+  "tier": "rules",
+  "ruleset": "2027.02.1",
+  "memory": { "events": 0, "reach_hours": 0 },
+  "created": "2027-02-01T10:00:00Z"
+}
