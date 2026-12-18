@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "id": "room-general",
+      "tier": "context",
+      "policy": "community",
+      "created_at": "2027-01-12T08:30:00Z"
+    },
+    {
+      "id": "room-trading",
+      "created_at": "2027-01-20T14:02:11Z"
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false
+}

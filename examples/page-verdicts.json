@@ -1,0 +1,29 @@
+{
+  "data": [
+    {
+      "id": "vd_3",
+      "scope": "event",
+      "space_id": "room-general",
+      "event_id": "msg-88213",
+      "actor_id": "user-4471",
+      "level": "amber",
+      "confidence": "medium",
+      "recommended": "flag",
+      "reason": {
+        "category": "spam",
+        "basis": "targa",
+        "text": "Unwanted promotion."
+      },
+      "automated": true,
+      "final": true,
+      "supersedes": "vd_1",
+      "mode": "live",
+      "tier": "context",
+      "ruleset": "2027.02.1",
+      "memory": { "events": 3, "reach_hours": 2 },
+      "created_at": "2027-02-01T10:00:02Z"
+    }
+  ],
+  "next_cursor": "vc_1042",
+  "has_more": false
+}

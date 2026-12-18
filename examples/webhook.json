@@ -1,0 +1,11 @@
+{
+  "url": "https://example.com/targa/webhook",
+  "created_at": "2027-01-12T08:31:00Z",
+  "secret_rotated_at": null,
+  "last_success_at": "2027-02-01T10:00:03Z",
+  "last_failure": {
+    "at": "2027-01-30T22:15:40Z",
+    "status": null
+  },
+  "pending": 0
+}

@@ -1,0 +1,8 @@
+{
+  "id": "wh_2",
+  "type": "webhook.test",
+  "timestamp": "2027-02-01T10:10:00Z",
+  "data": {
+    "url": "https://example.com/targa/webhook"
+  }
+}

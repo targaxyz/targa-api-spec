@@ -29,9 +29,15 @@ def source(path):
 def service_routes(text):
     """The (METHOD, path) pairs of an axum route table."""
     found = set()
-    for path, handlers in re.findall(r'\.route\(\s*"([^"]+)"\s*,([^\n]*)', text):
-        for method in re.findall(r"(?<![\w:])(%s)\(" % "|".join(METHODS), handlers):
-            found.add((method.upper(), path))
+    for start in re.finditer(r'\.route\(\s*"([^"]+)"\s*,', text):
+        # The handlers run to the bracket that closes this .route( call,
+        # which may be some lines further down.
+        depth, end = 1, start.end()
+        while depth and end < len(text):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        for method in re.findall(r"(?<![\w:])(%s)\(" % "|".join(METHODS), text[start.end():end]):
+            found.add((method.upper(), start.group(1)))
     return found
 
 
@@ -49,11 +55,22 @@ def test_the_parsers_read_axum_and_the_enum():
     routes = service_routes(
         """
         .route("/v1/a", get(a))
-        .route("/v1/a/{id}", put(b).delete(c))
+        .route("/v1/a/{id}", put(b).patch(e).delete(c))
         .route("/v1/big", post(d).layer(DefaultBodyLimit::max(48 << 20)))
+        .route(
+            "/v1/a/{id}/long",
+            get(f).layer(DefaultBodyLimit::max(1 << 20)),
+        )
         """
     )
-    assert routes == {("GET", "/v1/a"), ("PUT", "/v1/a/{id}"), ("DELETE", "/v1/a/{id}"), ("POST", "/v1/big")}
+    assert routes == {
+        ("GET", "/v1/a"),
+        ("PUT", "/v1/a/{id}"),
+        ("PATCH", "/v1/a/{id}"),
+        ("DELETE", "/v1/a/{id}"),
+        ("POST", "/v1/big"),
+        ("GET", "/v1/a/{id}/long"),
+    }
     codes = service_codes(
         """
         pub const fn title(self) -> &'static str { match self { Self::NotFound => "Not found" } }
@@ -69,9 +86,27 @@ def test_the_parsers_read_axum_and_the_enum():
     assert codes == {"not_found", "internal"}
 
 
+def shapes(routes):
+    """Routes with the names of their path parameters left out.
+
+    The service's router wants one name for a place in a path
+    (/v1/spaces/{id} and /v1/spaces/{id}/events/{event}); the spec names
+    each parameter for its reader ({space}, then {id}). The calls are the
+    same when their paths agree but for those names.
+    """
+    return {(method, re.sub(r"\{[^}]+\}", "{}", path)) for method, path in routes}
+
+
+def test_parameter_names_do_not_tell_calls_apart():
+    assert shapes({("GET", "/v1/spaces/{id}/events/{event}/verdict")}) == shapes(
+        {("GET", "/v1/spaces/{space}/events/{id}/verdict")}
+    )
+    assert shapes({("GET", "/v1/spaces/{id}")}) != shapes({("GET", "/v1/spaces/{id}/export")})
+
+
 def test_the_spec_lists_exactly_the_calls_the_service_routes():
-    in_service = service_routes(source(ROUTES))
-    in_spec = spec_routes(load(ROOT / "openapi.yaml"))
+    in_service = shapes(service_routes(source(ROUTES)))
+    in_spec = shapes(spec_routes(load(ROOT / "openapi.yaml")))
     assert in_service, "no routes were read from %s" % ROUTES
     assert in_spec - in_service == set(), "in the spec, not in the service"
     assert in_service - in_spec == set(), "in the service, not in the spec"

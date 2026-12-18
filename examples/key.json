@@ -1,0 +1,13 @@
+{
+  "project_id": "prj_1",
+  "test": false,
+  "scope": "events",
+  "max_tier": "context",
+  "limits": {
+    "calls_per_second": 100,
+    "calls_in_progress": 50,
+    "events_per_day": null
+  },
+  "key_hint": "tg_live_a1b2…9f3c",
+  "ruleset": "2027.02.1"
+}

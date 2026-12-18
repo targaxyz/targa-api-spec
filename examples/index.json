@@ -4,7 +4,14 @@
   "event-report.json": "Event",
   "verdict-direct.json": "Verdict",
   "verdict-conversation.json": "Verdict",
+  "page-verdicts.json": "VerdictPage",
+  "page-spaces.json": "SpacePage",
   "problem.json": "Problem",
-  "webhook-envelope.json": "WebhookEnvelope",
+  "problem-allowance-exhausted.json": "Problem",
+  "webhook-envelope.json": "VerdictCreatedEnvelope",
+  "webhook-test.json": "WebhookTestEnvelope",
+  "webhook.json": "WebhookView",
+  "key.json": "KeyView",
+  "space.json": "Space",
   "usage.json": "Usage"
 }

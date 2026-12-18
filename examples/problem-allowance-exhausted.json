@@ -1,0 +1,9 @@
+{
+  "type": "https://targa.dev/api/docs/errors#allowance_exhausted",
+  "title": "The free allowance is used up",
+  "status": 429,
+  "code": "allowance_exhausted",
+  "detail": "the free allowance for the month is used up",
+  "request_id": "req_2",
+  "resets_at": "2027-03-01T00:00:00Z"
+}
