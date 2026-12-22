@@ -4,6 +4,14 @@ Changes to the specification of the Targa API. Within `/v1` every change is
 additive from 2.0.0 on; see the versioning promise in `README.md`. The
 version here is that of the document. The path of the API stays `/v1`.
 
+## 2.2.0
+
+Added:
+
+- `images` on a `message` event, for accounts whose `max_tier` is
+  `context_plus`: their text and QR codes are read and judged with the
+  message. The signals `image_read` and `image_unread`.
+
 ## 2.1.0
 
 Added:

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Targa API
-  version: 2.1.0
+  version: 2.2.0
   summary: Send what happens in your spaces; get a verdict for each event.
   description: |
     The Targa API judges events: something an actor did in a space. Every
@@ -200,7 +200,8 @@ paths:
         Up to 16,384 bytes it is read whole. Of a longer one the start, the
         end and what matters in between (harmful wording, payment and contact
         details, links) are read, and the verdict has the signal
-        `text_shortened`. The whole body may be 256 KiB at most; a longer one is
+        `text_shortened`. The whole body may be 256 KiB at most (12 MiB for an
+        account that may send images); a longer one is
         `body_too_large`. `options.settings` is for test keys; a live key
         gets `forbidden`. 503 `unavailable` is about Targa's own state only;
         the event's judging runs on to its end, so sending the call again is
@@ -1929,6 +1930,16 @@ components:
         actors:
           type: array
           items: { $ref: '#/components/schemas/ContextActor' }
+    Image:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: string
+          description: A PNG, JPEG, WebP or GIF file as base64. 4 MiB and 24 megapixels at most.
+        language:
+          type: string
+          description: The language its text is most likely in, such as `tr` or `pt-BR`. English, Russian and Chinese are always tried.
     EventOptions:
       type: object
       properties:
@@ -1966,6 +1977,17 @@ components:
           type: array
           description: Links attached outside the text (buttons, cards, embeds).
           items: { type: string }
+        images:
+          type: array
+          maxItems: 4
+          description: |
+            Pictures sent with a `message`, for accounts whose `max_tier` is
+            `context_plus`; others get `tier_required`. Their text and QR codes
+            are read and judged with the message, which then needs no text of
+            its own. The verdict has the signal `image_read`, and
+            `image_unread` when one could not be read. No picture is kept.
+            Not taken in a batch.
+          items: { $ref: '#/components/schemas/Image' }
         reply_to:
           $ref: '#/components/schemas/Id'
           description: The event this one answers.
