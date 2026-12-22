@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Targa API
-  version: 2.0.0
+  version: 2.1.0
   summary: Send what happens in your spaces; get a verdict for each event.
   description: |
     The Targa API judges events: something an actor did in a space. Every
@@ -196,8 +196,11 @@ paths:
         open it again.
 
         `message` and `edit` events need `text` or `links`. `text` may be
-        16,384 bytes at most; longer text is refused with `text_too_long`,
-        never cut. The whole body may be 256 KiB at most; a longer one is
+        131,072 bytes at most; longer text is refused with `text_too_long`.
+        Up to 16,384 bytes it is read whole. Of a longer one the start, the
+        end and what matters in between (harmful wording, payment and contact
+        details, links) are read, and the verdict has the signal
+        `text_shortened`. The whole body may be 256 KiB at most; a longer one is
         `body_too_large`. `options.settings` is for test keys; a live key
         gets `forbidden`. 503 `unavailable` is about Targa's own state only;
         the event's judging runs on to its end, so sending the call again is
@@ -1580,7 +1583,7 @@ components:
           schema: { $ref: '#/components/schemas/Problem' }
     TooLarge:
       description: |
-        `text_too_long` (event text over 16,384 bytes), `batch_too_large`
+        `text_too_long` (event text over 131,072 bytes), `batch_too_large`
         (more than 1000 events, or a batch body over 20,480,000 bytes) or
         `body_too_large` (a body over its limit: 256 KiB for one event, 1 MiB
         for the other calls but a batch).
@@ -1869,6 +1872,12 @@ components:
         bio:
           type: string
           description: The profile text.
+        email:
+          type: string
+          description: The address a mail came from, for a space that is a mailbox.
+        reply_address:
+          type: string
+          description: The address a reply to the mail would go to, when it is another.
         joined_at:
           type: string
           format: date-time
@@ -1952,7 +1961,7 @@ components:
         actor: { $ref: '#/components/schemas/ActorRef' }
         text:
           type: string
-          description: The text of a message or an edit. 16,384 bytes at most.
+          description: The text of a message or an edit. 131,072 bytes at most.
         links:
           type: array
           description: Links attached outside the text (buttons, cards, embeds).

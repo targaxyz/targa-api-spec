@@ -4,6 +4,17 @@ Changes to the specification of the Targa API. Within `/v1` every change is
 additive from 2.0.0 on; see the versioning promise in `README.md`. The
 version here is that of the document. The path of the API stays `/v1`.
 
+## 2.1.0
+
+Added:
+
+- Event text may be 131,072 bytes long (was 16,384). A text over 16,384
+  bytes is read at its start, its end and for what matters in between; the
+  verdict then has the signal `text_shortened`.
+- `actor.email` and `actor.reply_address`, for a space that is a mailbox.
+- The signal `unsure_reading`: a deeper reading had a doubt it was not sure
+  of; the event stays green unless `strictness` is `strict`.
+
 ## 2.0.0
 
 Breaking, on purpose, once. This version removes and renames parts of

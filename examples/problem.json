@@ -3,7 +3,7 @@
   "title": "The text is too long",
   "status": 413,
   "code": "text_too_long",
-  "detail": "text may be 16384 bytes at most",
+  "detail": "text may be 131072 bytes at most",
   "request_id": "req_1",
   "pointer": "/text"
 }
