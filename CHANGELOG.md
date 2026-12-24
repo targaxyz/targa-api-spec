@@ -4,6 +4,16 @@ Changes to the specification of the Targa API. Within `/v1` every change is
 additive from 2.0.0 on; see the versioning promise in `README.md`. The
 version here is that of the document. The path of the API stays `/v1`.
 
+## 2.3.0
+
+Added:
+
+- The settings `platform` and `may_share_contacts`, `may_move_app`,
+  `may_ask_money`, `may_pay_outside`, `may_ask_documents`, `may_post_links`
+  and `may_advertise`: what your users may do with things that are not
+  harmful by themselves. With none of them set, nothing changes. Each rule a
+  message goes against is in `signals` under the name of its setting.
+
 ## 2.2.0
 
 Added:

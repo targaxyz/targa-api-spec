@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Targa API
-  version: 2.2.0
+  version: 2.3.0
   summary: Send what happens in your spaces; get a verdict for each event.
   description: |
     The Targa API judges events: something an actor did in a space. Every
@@ -2363,6 +2363,21 @@ components:
         action:
           $ref: '#/components/schemas/Action'
           description: Not `allow`.
+    Platform:
+      type: string
+      enum: [community, classifieds, dating, jobs, rentals, gaming, support_chat]
+      description: |
+        The kind of platform. It sets the seven `may_*` settings to what is
+        usual there; one set beside it replaces that value.
+    May:
+      type: string
+      enum: [allow, flag, remove]
+      description: |
+        What your users may do with something that is not harmful by itself.
+        `flag` makes a verdict at least amber and `remove` at least red, with
+        the category and basis `your_rule` and the setting's name in
+        `signals`. `allow` asks for nothing, and never lets a harmful message
+        through. Left out, there is no rule for it.
     SettingsPatch:
       type: object
       description: |
@@ -2416,6 +2431,28 @@ components:
           minimum: 1
           maximum: 24
           description: How long a case stays open, in hours.
+        platform: { $ref: '#/components/schemas/Platform' }
+        may_share_contacts:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: A phone number or an email address.
+        may_move_app:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: Asking to go on in another app. Needs the Context tier.
+        may_ask_money:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: 'Asking for money: a loan, a gift, a deposit or a fee. Needs the Context tier.'
+        may_pay_outside:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: Asking to pay outside the platform. Needs the Context tier.
+        may_ask_documents:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: Asking for an ID or a document. Needs the Context tier.
+        may_post_links:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: A link to another site.
+        may_advertise:
+          allOf: [{ $ref: '#/components/schemas/May' }]
+          description: Advertising. Needs the Context tier.
     Policy:
       type: object
       description: A named, stored set of settings.
