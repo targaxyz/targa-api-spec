@@ -2379,7 +2379,10 @@ components:
           description: Whether a red verdict may recommend more than `flag`.
         first_message_links:
           type: boolean
-          description: Remove a link that is a new actor's first message within a day.
+          description: >-
+            A link in a new actor's first message, within a day: `true` removes it, `false` lets it
+            pass. Left out, a message with text is flagged until the deeper reading; on the Rules
+            tier it is removed.
         newcomer_days:
           type: integer
           minimum: 0
